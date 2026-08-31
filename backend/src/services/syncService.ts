@@ -13,6 +13,7 @@ import {
   NewWatchedEpisodeRecord,
 } from '@/db/schema';
 import { SyncStatus } from '@shared/types/media';
+import { MediaStatus } from '@shared/types/enums';
 import { JellyfinClient } from '@/integrations/jellyfin';
 import { RadarrClient } from '@/integrations/radarr';
 import { SonarrClient } from '@/integrations/sonarr';
@@ -43,6 +44,45 @@ let isSyncing = false;
 let lastSyncError: string | null = null;
 
 // Sync status
+
+/**
+ * Decide which stored rows have vanished from the media server.
+ *
+ * Rows are dropped when the media server no longer reports them, so media that
+ * has been deleted (or unwatched) stops being tracked instead of lingering as
+ * an entry that can never be deleted.
+ *
+ * An empty response is treated as untrustworthy rather than as "everything is
+ * gone": a successful-but-empty fetch would otherwise wipe every tracked row.
+ */
+export function selectRowsToPrune(
+  liveIds: Set<string>,
+  storedIds: string[]
+): { ids: string[]; skipped: boolean } {
+  if (!liveIds.size && storedIds.length) {
+    return { ids: [], skipped: true };
+  }
+
+  return { ids: storedIds.filter((id) => !liveIds.has(id)), skipped: false };
+}
+
+/**
+ * Decide which stored movies to prune.
+ *
+ * Movies deleted through the app are gone from the media server by design, but
+ * their rows are kept as deletion history and must survive pruning.
+ */
+export function selectMoviesToPrune(
+  liveIds: Set<string>,
+  storedMovies: { jellyfinId: string; status: string | null }[]
+): { ids: string[]; skipped: boolean } {
+  const prunable = storedMovies.filter((movie) => movie.status !== MediaStatus.DELETED);
+
+  return selectRowsToPrune(
+    liveIds,
+    prunable.map((movie) => movie.jellyfinId)
+  );
+}
 
 export function getSyncStatus(): SyncStatus {
   return {
@@ -194,6 +234,14 @@ export async function syncWatchedContent(): Promise<void> {
     logger.info(`Synced ${seriesMap.size} series with ${episodesByJellyfinId.size} episodes`, {
       source: 'sync',
     });
+
+    // Prune rows the media server no longer has, so media that was deleted
+    // outside the app stops being tracked as deletable. Any failure fetching a
+    // user's watched items throws before this point, so the sets are complete.
+    pruneVanishedRows(
+      new Set(moviesByJellyfinId.keys()),
+      new Set(episodesByJellyfinId.keys())
+    );
 
     // Resolve Radarr/Sonarr IDs for deletion
     await resolveArrIds();
@@ -430,6 +478,52 @@ async function upsertSeriesWithEpisodes(
 
 // Resolve Radarr/Sonarr IDs for all watched items
 // This enables faster deletion by pre-caching external IDs
+
+/**
+ * Drop tracked movies and episodes the media server no longer reports.
+ */
+function pruneVanishedRows(liveMovieIds: Set<string>, liveEpisodeIds: Set<string>): void {
+  const storedMovies = db.select().from(watchedMovies).all();
+
+  const movies = selectMoviesToPrune(liveMovieIds, storedMovies);
+
+  if (movies.skipped) {
+    logger.warn(
+      `Media server reported no watched movies while ${storedMovies.length} are tracked - skipping prune`,
+      { source: 'sync' }
+    );
+  } else if (movies.ids.length) {
+    db.delete(watchedMovies).where(inArray(watchedMovies.jellyfinId, movies.ids)).run();
+
+    logger.info(`Pruned ${movies.ids.length} movies no longer in the media server`, {
+      source: 'sync',
+    });
+  }
+
+  const storedEpisodes = db.select().from(watchedEpisodes).all();
+
+  const episodes = selectRowsToPrune(
+    liveEpisodeIds,
+    storedEpisodes.map((e) => e.jellyfinId)
+  );
+
+  if (episodes.skipped) {
+    logger.warn(
+      `Media server reported no watched episodes while ${storedEpisodes.length} are tracked - skipping prune`,
+      { source: 'sync' }
+    );
+
+    return;
+  }
+
+  if (episodes.ids.length) {
+    db.delete(watchedEpisodes).where(inArray(watchedEpisodes.jellyfinId, episodes.ids)).run();
+
+    logger.info(`Pruned ${episodes.ids.length} episodes no longer in the media server`, {
+      source: 'sync',
+    });
+  }
+}
 
 async function resolveArrIds(): Promise<void> {
   // Get service configurations
