@@ -5,7 +5,7 @@
  * Used during sync to pre-resolve Sonarr IDs for faster deletion.
  */
 
-import { SonarrClient } from '@/integrations/sonarr';
+import { SonarrClient, SonarrSeries } from '@/integrations/sonarr';
 import { TmdbClient } from '@/integrations/tmdb';
 import { logger } from '@/services/logger';
 
@@ -253,6 +253,18 @@ function episodeKey(seasonNumber: number | null, episodeNumber: number | null): 
 }
 
 /**
+ * Fetches Sonarr's series list at most once, so verifying a whole library does
+ * not refetch it per series.
+ */
+export type SonarrSeriesIndex = () => Promise<SonarrSeries[]>;
+
+export function createSonarrSeriesIndex(sonarrClient: SonarrClient): SonarrSeriesIndex {
+  let pending: Promise<SonarrSeries[]> | null = null;
+
+  return () => (pending ??= sonarrClient.getSeries());
+}
+
+/**
  * Resolve the Sonarr series ID to use right now, healing a stale cached one.
  *
  * A cached series ID survives in our database long after Sonarr has recreated
@@ -262,10 +274,11 @@ function episodeKey(seasonNumber: number | null, episodeNumber: number | null): 
 export async function resolveSonarrSeriesId(
   sonarrClient: SonarrClient,
   tmdbClient: TmdbClient | null,
-  series: SeriesMatchInput & { sonarrSeriesId?: number | null }
+  series: SeriesMatchInput & { sonarrSeriesId?: number | null },
+  seriesIndex: SonarrSeriesIndex = createSonarrSeriesIndex(sonarrClient)
 ): Promise<SonarrSeriesMatch & { changed: boolean }> {
   if (series.sonarrSeriesId) {
-    const allSeries = await sonarrClient.getSeries();
+    const allSeries = await seriesIndex();
 
     const live = allSeries.find((s) => s.id === series.sonarrSeriesId);
 

@@ -10,7 +10,7 @@ interface SonarrConfig {
   apiKey: string;
 }
 
-interface SonarrSeries {
+export interface SonarrSeries {
   id: number;
   title: string;
   titleSlug: string;

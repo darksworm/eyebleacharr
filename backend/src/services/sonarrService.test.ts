@@ -1,5 +1,9 @@
 import { describe, it, expect, vi, Mock } from 'vitest';
-import { resolveSonarrEpisodes, resolveSonarrSeriesId } from './sonarrService';
+import {
+  createSonarrSeriesIndex,
+  resolveSonarrEpisodes,
+  resolveSonarrSeriesId,
+} from './sonarrService';
 import { SonarrClient } from '@/integrations/sonarr';
 
 // Mock the logger to suppress output during tests
@@ -149,5 +153,22 @@ describe('resolveSonarrSeriesId', () => {
     expect(result.sonarrSeriesId).toBeNull();
 
     expect(result.changed).toBe(true);
+  });
+
+  it('should fetch the series list once when a shared index is reused', async () => {
+    // Sync verifies every series in a loop; refetching the whole list each time
+    // would be one full Sonarr fetch per series.
+    const getSeries = vi
+      .fn()
+      .mockResolvedValue([{ id: 42, title: 'Foundation', titleSlug: 'foundation' }]);
+
+    const client = { getSeries } as unknown as SonarrClient;
+
+    const index = createSonarrSeriesIndex(client);
+
+    await resolveSonarrSeriesId(client, null, { ...series, sonarrSeriesId: 42 }, index);
+    await resolveSonarrSeriesId(client, null, { ...series, sonarrSeriesId: 42 }, index);
+
+    expect(getSeries).toHaveBeenCalledTimes(1);
   });
 });

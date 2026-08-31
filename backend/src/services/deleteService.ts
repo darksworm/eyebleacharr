@@ -19,7 +19,11 @@ import {
   getActiveSonarr,
   getTmdbApiKey,
 } from '@/services/settingsService';
-import { resolveSonarrEpisodes, resolveSonarrSeriesId } from '@/services/sonarrService';
+import {
+  createSonarrSeriesIndex,
+  resolveSonarrEpisodes,
+  resolveSonarrSeriesId,
+} from '@/services/sonarrService';
 import { logger } from '@/services/logger';
 
 export async function deleteSelectedItems(
@@ -334,6 +338,8 @@ async function partitionEpisodesForDeletion(
 
   const tmdbClient = tmdbApiKey ? new TmdbClient({ apiKey: tmdbApiKey }) : null;
 
+  const seriesIndex = createSonarrSeriesIndex(sonarrClient);
+
   // Episode IDs are only meaningful per series, so verify a series at a time
   const bySeries = new Map<number, WatchedEpisodeRecord[]>();
 
@@ -360,7 +366,12 @@ async function partitionEpisodesForDeletion(
       continue;
     }
 
-    const seriesMatch = await resolveSonarrSeriesId(sonarrClient, tmdbClient, series);
+    const seriesMatch = await resolveSonarrSeriesId(
+      sonarrClient,
+      tmdbClient,
+      series,
+      seriesIndex
+    );
 
     if (seriesMatch.changed) {
       db.update(watchedSeries)

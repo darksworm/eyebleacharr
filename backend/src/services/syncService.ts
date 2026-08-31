@@ -24,7 +24,11 @@ import {
   getActiveSonarr,
   getTmdbApiKey,
 } from '@/services/settingsService';
-import { resolveSonarrEpisodes, resolveSonarrSeriesId } from '@/services/sonarrService';
+import {
+  createSonarrSeriesIndex,
+  resolveSonarrEpisodes,
+  resolveSonarrSeriesId,
+} from '@/services/sonarrService';
 import { logger } from '@/services/logger';
 import { getSyncIntervalMs } from '@/config';
 
@@ -488,12 +492,20 @@ async function resolveArrIds(): Promise<void> {
     let seriesResolved = 0;
     let episodesResolved = 0;
 
+    // Shared across the loop so Sonarr's series list is fetched once, not once per series
+    const seriesIndex = createSonarrSeriesIndex(sonarrClient);
+
     for (const series of allSeries) {
       // Cached IDs are re-checked rather than trusted: Sonarr recreates them
       // when a series is re-added or renumbered, and a cached ID that has gone
       // stale otherwise stays broken forever.
       try {
-        const seriesMatch = await resolveSonarrSeriesId(sonarrClient, tmdbClient, series);
+        const seriesMatch = await resolveSonarrSeriesId(
+          sonarrClient,
+          tmdbClient,
+          series,
+          seriesIndex
+        );
 
         if (seriesMatch.changed) {
           db.update(watchedSeries)
