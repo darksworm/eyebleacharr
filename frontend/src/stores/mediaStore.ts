@@ -225,6 +225,49 @@ export const useMediaStore = defineStore('media', () => {
     sortOrder.value = order
   }
 
+  // Auto-delete protection
+
+  async function setMovieProtected(id: number, isProtected: boolean) {
+    const movie = movies.value.find((m) => m.id === id)
+
+    if (!movie) {
+      return
+    }
+
+    // Optimistic - the toggle should feel instant, and is reverted on failure
+    const previous = movie.autoDeleteProtected
+
+    movie.autoDeleteProtected = isProtected
+
+    try {
+      await api.put(`/api/media/movies/${id}/protect`, { protected: isProtected })
+    } catch (err) {
+      movie.autoDeleteProtected = previous
+
+      error.value = err instanceof ApiError ? err.message : (err as Error).message
+    }
+  }
+
+  async function setSeriesProtected(id: number, isProtected: boolean) {
+    const target = series.value.find((s) => s.id === id)
+
+    if (!target) {
+      return
+    }
+
+    const previous = target.autoDeleteProtected
+
+    target.autoDeleteProtected = isProtected
+
+    try {
+      await api.put(`/api/media/series/${id}/protect`, { protected: isProtected })
+    } catch (err) {
+      target.autoDeleteProtected = previous
+
+      error.value = err instanceof ApiError ? err.message : (err as Error).message
+    }
+  }
+
   async function fetchDeletePreview(): Promise<DeletePreviewItem[]> {
     if (!hasSelection.value) {
       return []
@@ -266,5 +309,7 @@ export const useMediaStore = defineStore('media', () => {
     setFilter,
     setSort,
     fetchDeletePreview,
+    setMovieProtected,
+    setSeriesProtected,
   }
 })

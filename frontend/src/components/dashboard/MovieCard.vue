@@ -3,12 +3,16 @@ import { WatchedMovie } from '@shared/types/media'
 import { useUsersNames } from '@/composables/usersNames'
 import { formatSize } from '@/utils/files'
 import UiCheckbox from '@/components/ui/UiCheckbox.vue'
-import { Clapperboard } from 'lucide-vue-next'
+import { Clapperboard, Shield, ShieldOff } from 'lucide-vue-next'
 
 const selected = defineModel<boolean>({ default: false })
 
 const { movie } = defineProps<{
   movie: WatchedMovie
+}>()
+
+const emit = defineEmits<{
+  'toggle-protected': [value: boolean]
 }>()
 
 const { formattedUsersNames: watchedByNames } = useUsersNames(() => movie.watchedByUserIds)
@@ -42,6 +46,27 @@ const { formattedUsersNames: watchedByNames } = useUsersNames(() => movie.watche
     <div v-if="selected" class="absolute top-2 right-2 flex">
       <UiCheckbox model-value />
     </div>
+
+    <!-- Auto-delete protection -->
+    <button
+      type="button"
+      :title="
+        movie.autoDeleteProtected
+          ? 'Protected from auto-delete - click to unprotect'
+          : 'Protect from auto-delete'
+      "
+      :class="[
+        'absolute top-2 left-2 p-1.5 rounded transition-colors',
+        movie.autoDeleteProtected
+          ? 'bg-amber-500/90 text-gray-900'
+          : 'bg-black/50 text-gray-300 hover:text-white',
+      ]"
+      @click.stop="emit('toggle-protected', !movie.autoDeleteProtected)"
+    >
+      <Shield v-if="movie.autoDeleteProtected" class="w-4 h-4" />
+
+      <ShieldOff v-else class="w-4 h-4" />
+    </button>
 
     <!-- Info overlay -->
     <div class="absolute bottom-0 left-0 right-0 bg-linear-to-t from-black/90 to-transparent p-3">

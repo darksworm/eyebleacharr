@@ -8,6 +8,7 @@ import { ref, computed } from 'vue'
 import { api, ApiError } from '@/services/api'
 import { ApiResponse } from '@shared/types/api'
 import { MediaServer, ArrService, ConnectionTestResult } from '@shared/types/settings'
+import { AutoDeleteConfig } from '@shared/types/media'
 
 export const useSettingsStore = defineStore('settings', () => {
   const mediaServers = ref<MediaServer[]>([])
@@ -26,6 +27,7 @@ export const useSettingsStore = defineStore('settings', () => {
   // App Settings
   const hiddenUserIds = ref<string[]>([])
   const tmdbApiKey = ref<string>('')
+  const autoDelete = ref<AutoDeleteConfig>({ enabled: false, afterDays: 30 })
 
   // Media Servers
 
@@ -261,6 +263,37 @@ export const useSettingsStore = defineStore('settings', () => {
     }
   }
 
+  // Auto-Delete
+
+  async function fetchAutoDelete() {
+    try {
+      const response = await api.get<ApiResponse<AutoDeleteConfig>>('/api/settings/auto-delete')
+
+      if (response.data) {
+        autoDelete.value = response.data
+      }
+    } catch (err) {
+      error.value = err instanceof ApiError ? err.message : (err as Error).message
+    }
+  }
+
+  async function saveAutoDelete(config: AutoDeleteConfig) {
+    try {
+      const response = await api.put<ApiResponse<AutoDeleteConfig>>(
+        '/api/settings/auto-delete',
+        config,
+      )
+
+      if (response.data) {
+        autoDelete.value = response.data
+      }
+    } catch (err) {
+      error.value = err instanceof ApiError ? err.message : (err as Error).message
+
+      throw err
+    }
+  }
+
   async function testTmdbConnection(apiKey: string): Promise<ConnectionTestResult> {
     try {
       const response = await api.post<ApiResponse<ConnectionTestResult>>(
@@ -282,6 +315,7 @@ export const useSettingsStore = defineStore('settings', () => {
     arrServices,
     hiddenUserIds,
     tmdbApiKey,
+    autoDelete,
     isLoading,
     error,
     isInitialized,
@@ -300,6 +334,8 @@ export const useSettingsStore = defineStore('settings', () => {
     saveHiddenUsers,
     fetchTmdbApiKey,
     saveTmdbApiKey,
+    fetchAutoDelete,
+    saveAutoDelete,
     testTmdbConnection,
   }
 })

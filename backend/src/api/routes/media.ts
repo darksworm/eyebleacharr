@@ -137,6 +137,7 @@ router.get('/movies', async (req: Request, res: Response) => {
       lastWatchedAt: movie.lastWatchedAt ?? undefined,
       watchedByUserIds: watchersByMovie.get(movie.id) || [],
       status: (movie.status ?? MediaStatus.WATCHED) as MediaStatus,
+      autoDeleteProtected: movie.autoDeleteProtected,
     }));
 
     respondSuccess(res, result);
@@ -250,6 +251,7 @@ router.get('/series', async (req: Request, res: Response) => {
           totalEpisodes: series.totalEpisodes ?? 0,
           watchedEpisodes: series.watchedEpisodes ?? 0,
           status: (series.status ?? MediaStatus.WATCHED) as MediaStatus,
+          autoDeleteProtected: series.autoDeleteProtected,
           episodes: parsedEpisodes,
         };
 
@@ -290,6 +292,64 @@ router.get('/series', async (req: Request, res: Response) => {
     });
 
     respondSuccess(res, sortedResult);
+  } catch (error) {
+    respondError(res, (error as Error).message);
+  }
+});
+
+// Auto-delete protection
+
+// PUT /api/media/movies/:id/protect
+router.put('/movies/:id/protect', async (req: Request, res: Response) => {
+  try {
+    const id = Number(req.params.id);
+
+    const { protected: isProtected } = req.body;
+
+    if (typeof isProtected !== 'boolean') {
+      return respondError(res, 'protected must be true or false', 400);
+    }
+
+    const updated = db
+      .update(watchedMovies)
+      .set({ autoDeleteProtected: isProtected })
+      .where(eq(watchedMovies.id, id))
+      .returning()
+      .get();
+
+    if (!updated) {
+      return respondError(res, 'Movie not found', 404);
+    }
+
+    respondSuccess(res, { id, autoDeleteProtected: updated.autoDeleteProtected });
+  } catch (error) {
+    respondError(res, (error as Error).message);
+  }
+});
+
+// PUT /api/media/series/:id/protect
+router.put('/series/:id/protect', async (req: Request, res: Response) => {
+  try {
+    const id = Number(req.params.id);
+
+    const { protected: isProtected } = req.body;
+
+    if (typeof isProtected !== 'boolean') {
+      return respondError(res, 'protected must be true or false', 400);
+    }
+
+    const updated = db
+      .update(watchedSeries)
+      .set({ autoDeleteProtected: isProtected })
+      .where(eq(watchedSeries.id, id))
+      .returning()
+      .get();
+
+    if (!updated) {
+      return respondError(res, 'Series not found', 404);
+    }
+
+    respondSuccess(res, { id, autoDeleteProtected: updated.autoDeleteProtected });
   } catch (error) {
     respondError(res, (error as Error).message);
   }

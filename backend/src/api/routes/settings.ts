@@ -16,6 +16,7 @@ import {
   setAppSetting,
   testTmdbConnection,
 } from '@/services/settingsService';
+import { getAutoDeleteConfig, setAutoDeleteConfig } from '@/services/autoDeleteService';
 import { respondSuccess, respondError } from '@/api/utils/response';
 
 const router: Router = Router();
@@ -240,6 +241,26 @@ router.put('/app/:key', async (req: Request, res: Response) => {
     respondSuccess(res, { key, value });
   } catch (error) {
     respondError(res, (error as Error).message);
+  }
+});
+
+// Auto-Delete
+
+// GET /api/settings/auto-delete
+router.get('/auto-delete', async (_req: Request, res: Response) => {
+  try {
+    respondSuccess(res, await getAutoDeleteConfig());
+  } catch (error) {
+    respondError(res, (error as Error).message);
+  }
+});
+
+// PUT /api/settings/auto-delete
+router.put('/auto-delete', async (req: Request, res: Response) => {
+  try {
+    respondSuccess(res, await setAutoDeleteConfig(req.body));
+  } catch (error) {
+    respondError(res, (error as Error).message, 400);
   }
 });
 

@@ -44,6 +44,7 @@ describe('findSonarrSeries', () => {
     createdAt: '2024-01-01',
     sonarrSeriesId: null,
     sonarrTitleSlug: null,
+    autoDeleteProtected: false,
     ...overrides,
   });
 

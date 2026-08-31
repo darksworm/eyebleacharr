@@ -32,6 +32,7 @@ import {
 } from '@/services/sonarrService';
 import { logger } from '@/services/logger';
 import { getSyncIntervalMs } from '@/config';
+import { runAutoDelete } from '@/services/autoDeleteService';
 
 // Sync state
 
@@ -571,9 +572,12 @@ async function resolveArrIds(): Promise<void> {
           resolved++;
         }
       } catch (error) {
-        logger.debug(`Failed to find movie "${movie.title}" in Radarr: ${(error as Error).message}`, {
-          source: 'sync',
-        });
+        logger.debug(
+          `Failed to find movie "${movie.title}" in Radarr: ${(error as Error).message}`,
+          {
+            source: 'sync',
+          }
+        );
       }
     }
 
@@ -662,10 +666,9 @@ async function resolveArrIds(): Promise<void> {
         );
 
         if (staleIds.length) {
-          logger.warn(
-            `Cleared ${staleIds.length} stale Sonarr episode IDs for "${series.title}"`,
-            { source: 'sync' }
-          );
+          logger.warn(`Cleared ${staleIds.length} stale Sonarr episode IDs for "${series.title}"`, {
+            source: 'sync',
+          });
 
           db.update(watchedEpisodes)
             .set({ sonarrEpisodeId: null, sonarrEpisodeFileId: null })
@@ -680,13 +683,39 @@ async function resolveArrIds(): Promise<void> {
       }
     }
 
-    logger.info(`Resolved ${seriesResolved} Sonarr series IDs and ${episodesResolved} episode IDs`, {
-      source: 'sync',
-    });
+    logger.info(
+      `Resolved ${seriesResolved} Sonarr series IDs and ${episodesResolved} episode IDs`,
+      {
+        source: 'sync',
+      }
+    );
   }
 }
 
 // Sync scheduler
+
+/**
+ * Sync, then let auto-delete act on the freshly synced watch dates.
+ *
+ * Auto-delete only runs on the schedule, never on a manual sync - clicking
+ * "sync now" should not silently delete media as a side effect.
+ */
+async function syncThenAutoDelete(label: string): Promise<void> {
+  try {
+    await syncWatchedContent();
+  } catch (error) {
+    logger.error(`${label} sync failed: ${(error as Error).message}`, { source: 'sync' });
+
+    // A failed sync leaves stale watch dates, so don't delete anything off them
+    return;
+  }
+
+  try {
+    await runAutoDelete();
+  } catch (error) {
+    logger.error(`Auto-delete failed: ${(error as Error).message}`, { source: 'auto-delete' });
+  }
+}
 
 export function startSyncScheduler(): void {
   if (syncInterval) {
@@ -701,16 +730,12 @@ export function startSyncScheduler(): void {
 
   // Run initial sync after a short delay
   setTimeout(() => {
-    syncWatchedContent().catch((err) => {
-      logger.error(`Initial sync failed: ${err.message}`, { source: 'sync' });
-    });
+    void syncThenAutoDelete('Initial');
   }, 5000);
 
   // Schedule periodic syncs
   syncInterval = setInterval(() => {
-    syncWatchedContent().catch((err) => {
-      logger.error(`Scheduled sync failed: ${err.message}`, { source: 'sync' });
-    });
+    void syncThenAutoDelete('Scheduled');
   }, getSyncIntervalMs());
 }
 

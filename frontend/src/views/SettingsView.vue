@@ -10,7 +10,7 @@ import UiCheckbox from '@/components/ui/UiCheckbox.vue'
 import UiModal from '@/components/ui/UiModal.vue'
 import UiMultiSelect from '@/components/ui/UiMultiSelect.vue'
 import UiAlert from '@/components/ui/UiAlert.vue'
-import { Tv, Clapperboard, Users, Key } from 'lucide-vue-next'
+import { Tv, Clapperboard, Users, Key, Trash2 } from 'lucide-vue-next'
 
 const settingsStore = useSettingsStore()
 
@@ -241,12 +241,34 @@ const testTmdbConnection = async () => {
   testResults.value['tmdb'] = result
 }
 
+// Auto-delete handlers
+const autoDeleteEnabled = ref(false)
+
+const autoDeleteAfterDays = ref('30')
+
+const saveAutoDelete = async () => {
+  try {
+    await settingsStore.saveAutoDelete({
+      enabled: autoDeleteEnabled.value,
+      afterDays: Number(autoDeleteAfterDays.value),
+    })
+
+    testResults.value['autoDelete'] = { success: true, message: 'Saved!' }
+  } catch (err) {
+    testResults.value['autoDelete'] = {
+      success: false,
+      message: (err as Error).message,
+    }
+  }
+}
+
 onMounted(async () => {
   await Promise.all([
     settingsStore.fetchMediaServers(),
     settingsStore.fetchArrServices(),
     settingsStore.fetchHiddenUsers(),
     settingsStore.fetchTmdbApiKey(),
+    settingsStore.fetchAutoDelete(),
     userStore.fetchAllUsers(),
   ])
 
@@ -255,6 +277,10 @@ onMounted(async () => {
   selectedHiddenUserIds.value = [...settingsStore.hiddenUserIds]
 
   tmdbApiKeyInput.value = settingsStore.tmdbApiKey
+
+  autoDeleteEnabled.value = settingsStore.autoDelete.enabled
+
+  autoDeleteAfterDays.value = String(settingsStore.autoDelete.afterDays)
 })
 </script>
 
@@ -551,6 +577,53 @@ onMounted(async () => {
             class="text-cyan-400 hover:underline"
             >themoviedb.org</a
           >
+        </p>
+      </div>
+    </section>
+
+    <!-- Auto-Delete Section -->
+    <section class="mt-12">
+      <div class="flex items-center justify-between mb-4">
+        <h3 class="text-xl font-bold text-white flex items-center gap-2">
+          <Trash2 class="w-5 h-5" /> Automatic Deletion
+        </h3>
+      </div>
+
+      <div class="bg-gray-800/50 rounded-lg p-6">
+        <p class="text-gray-400 text-sm mb-4">
+          Delete watched movies and episodes once they have been watched for longer than the
+          retention window. Runs after each scheduled sync, never on a manual one. Anything you mark
+          as protected on the dashboard is always left alone.
+        </p>
+
+        <div class="flex items-center gap-4 flex-wrap">
+          <UiCheckbox v-model="autoDeleteEnabled" label="Delete watched media automatically" />
+
+          <div class="flex items-center gap-2">
+            <span class="text-gray-400 text-sm">after</span>
+
+            <UiInput v-model="autoDeleteAfterDays" type="number" :min="1" class="w-24" />
+
+            <span class="text-gray-400 text-sm">days</span>
+          </div>
+
+          <span
+            v-if="testResults['autoDelete']"
+            class="text-sm px-2 py-1 rounded"
+            :class="[
+              testResults['autoDelete'].success
+                ? 'bg-green-500/20 text-green-400'
+                : 'bg-red-500/20 text-red-400',
+            ]"
+          >
+            {{ testResults['autoDelete'].message }}
+          </span>
+
+          <UiButton variant="primary" @click="saveAutoDelete"> Save </UiButton>
+        </div>
+
+        <p v-if="autoDeleteEnabled" class="text-amber-400/90 text-xs mt-4">
+          Deletions are permanent and remove the files from Radarr/Sonarr or your media server.
         </p>
       </div>
     </section>
