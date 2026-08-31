@@ -23,11 +23,6 @@ export interface SonarrSeriesMatch {
   matchMethod: string;
 }
 
-export interface SonarrEpisodeMatch {
-  sonarrEpisodeId: number | null;
-  sonarrEpisodeFileId: number | null;
-}
-
 /**
  * Try to find a Sonarr series using various matching strategies
  * Returns the Sonarr series ID if found, null otherwise
@@ -176,34 +171,6 @@ export async function findSonarrSeries(
   );
 
   return { sonarrSeriesId: null, sonarrTitleSlug: null, matchMethod: 'none' };
-}
-
-/**
- * Find an episode in Sonarr by season and episode number
- */
-export async function findSonarrEpisode(
-  sonarrClient: SonarrClient,
-  sonarrSeriesId: number,
-  seasonNumber: number,
-  episodeNumber: number
-): Promise<SonarrEpisodeMatch> {
-  try {
-    const episode = await sonarrClient.findEpisode(sonarrSeriesId, seasonNumber, episodeNumber);
-
-    if (episode) {
-      return {
-        sonarrEpisodeId: episode.id,
-        sonarrEpisodeFileId: episode.episodeFileId ?? null,
-      };
-    }
-  } catch (error) {
-    logger.warn(
-      `Failed to find episode S${seasonNumber}E${episodeNumber} in Sonarr: ${(error as Error).message}`,
-      { source: 'sonarr' }
-    );
-  }
-
-  return { sonarrEpisodeId: null, sonarrEpisodeFileId: null };
 }
 
 /**

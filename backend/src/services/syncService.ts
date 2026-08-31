@@ -1,4 +1,4 @@
-import { eq } from 'drizzle-orm';
+import { eq, inArray } from 'drizzle-orm';
 import { db } from '@/db';
 import {
   jellyfinUsers,
@@ -24,7 +24,7 @@ import {
   getActiveSonarr,
   getTmdbApiKey,
 } from '@/services/settingsService';
-import { findSonarrSeries, findSonarrEpisode } from '@/services/sonarrService';
+import { resolveSonarrEpisodes, resolveSonarrSeriesId } from '@/services/sonarrService';
 import { logger } from '@/services/logger';
 import { getSyncIntervalMs } from '@/config';
 
@@ -489,58 +489,88 @@ async function resolveArrIds(): Promise<void> {
     let episodesResolved = 0;
 
     for (const series of allSeries) {
-      // Try to find series in Sonarr if not already resolved
-      let sonarrSeriesId = series.sonarrSeriesId;
+      // Cached IDs are re-checked rather than trusted: Sonarr recreates them
+      // when a series is re-added or renumbered, and a cached ID that has gone
+      // stale otherwise stays broken forever.
+      try {
+        const seriesMatch = await resolveSonarrSeriesId(sonarrClient, tmdbClient, series);
 
-      if (!sonarrSeriesId) {
-        const match = await findSonarrSeries(series, sonarrClient, tmdbClient);
-
-        if (match.sonarrSeriesId) {
-          sonarrSeriesId = match.sonarrSeriesId;
-
+        if (seriesMatch.changed) {
           db.update(watchedSeries)
-            .set({ sonarrSeriesId, sonarrTitleSlug: match.sonarrTitleSlug })
+            .set({
+              sonarrSeriesId: seriesMatch.sonarrSeriesId,
+              sonarrTitleSlug: seriesMatch.sonarrTitleSlug,
+            })
             .where(eq(watchedSeries.id, series.id))
             .run();
 
-          seriesResolved++;
-        } else {
+          if (seriesMatch.sonarrSeriesId) {
+            seriesResolved++;
+          }
+        }
+
+        if (!seriesMatch.sonarrSeriesId) {
           // Series not found in Sonarr, skip episode resolution
           continue;
         }
-      }
 
-      // Resolve episode IDs for this series
-      const episodes = db
-        .select()
-        .from(watchedEpisodes)
-        .where(eq(watchedEpisodes.seriesId, series.id))
-        .all();
+        const episodes = db
+          .select()
+          .from(watchedEpisodes)
+          .where(eq(watchedEpisodes.seriesId, series.id))
+          .all();
 
-      for (const episode of episodes) {
-        // Skip if already resolved or missing season/episode numbers
-        if (episode.sonarrEpisodeId || episode.seasonNumber == null || episode.episodeNumber == null) {
+        const matchable = episodes.filter(
+          (episode) => episode.seasonNumber != null && episode.episodeNumber != null
+        );
+
+        if (!matchable.length) {
           continue;
         }
 
-        const episodeMatch = await findSonarrEpisode(
+        const resolution = await resolveSonarrEpisodes(
           sonarrClient,
-          sonarrSeriesId,
-          episode.seasonNumber,
-          episode.episodeNumber
+          seriesMatch.sonarrSeriesId,
+          matchable
         );
 
-        if (episodeMatch.sonarrEpisodeId) {
+        for (const resolved of resolution.resolved) {
+          if (!resolved.changed) {
+            continue;
+          }
+
           db.update(watchedEpisodes)
             .set({
-              sonarrEpisodeId: episodeMatch.sonarrEpisodeId,
-              sonarrEpisodeFileId: episodeMatch.sonarrEpisodeFileId,
+              sonarrEpisodeId: resolved.sonarrEpisodeId,
+              sonarrEpisodeFileId: resolved.sonarrEpisodeFileId,
             })
-            .where(eq(watchedEpisodes.id, episode.id))
+            .where(eq(watchedEpisodes.id, resolved.id))
             .run();
 
           episodesResolved++;
         }
+
+        // Forget IDs that no longer point at anything so they cannot be used
+        const staleIds = resolution.unresolved.filter(
+          (id) => matchable.find((episode) => episode.id === id)?.sonarrEpisodeId != null
+        );
+
+        if (staleIds.length) {
+          logger.warn(
+            `Cleared ${staleIds.length} stale Sonarr episode IDs for "${series.title}"`,
+            { source: 'sync' }
+          );
+
+          db.update(watchedEpisodes)
+            .set({ sonarrEpisodeId: null, sonarrEpisodeFileId: null })
+            .where(inArray(watchedEpisodes.id, staleIds))
+            .run();
+        }
+      } catch (error) {
+        logger.warn(
+          `Failed to resolve Sonarr IDs for "${series.title}": ${(error as Error).message}`,
+          { source: 'sync' }
+        );
       }
     }
 
