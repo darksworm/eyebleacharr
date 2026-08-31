@@ -5,7 +5,7 @@
  * Used during sync to pre-resolve Sonarr IDs for faster deletion.
  */
 
-import { SonarrClient } from '@/integrations/sonarr';
+import { SonarrClient, SonarrSeries } from '@/integrations/sonarr';
 import { TmdbClient } from '@/integrations/tmdb';
 import { logger } from '@/services/logger';
 
@@ -21,11 +21,6 @@ export interface SonarrSeriesMatch {
   sonarrSeriesId: number | null;
   sonarrTitleSlug: string | null;
   matchMethod: string;
-}
-
-export interface SonarrEpisodeMatch {
-  sonarrEpisodeId: number | null;
-  sonarrEpisodeFileId: number | null;
 }
 
 /**
@@ -179,29 +174,130 @@ export async function findSonarrSeries(
 }
 
 /**
- * Find an episode in Sonarr by season and episode number
+ * An episode whose cached Sonarr IDs need verifying before they are used.
  */
-export async function findSonarrEpisode(
+export interface EpisodeToResolve {
+  id: number;
+  seasonNumber: number | null;
+  episodeNumber: number | null;
+  sonarrEpisodeId: number | null;
+  sonarrEpisodeFileId: number | null;
+}
+
+/**
+ * An episode confirmed to exist in Sonarr right now, with its current IDs.
+ */
+export interface ResolvedSonarrEpisode {
+  id: number;
+  sonarrEpisodeId: number;
+  sonarrEpisodeFileId: number | null;
+  changed: boolean;
+}
+
+export interface SonarrEpisodeResolution {
+  resolved: ResolvedSonarrEpisode[];
+  unresolved: number[];
+}
+
+/**
+ * Verify cached Sonarr episode IDs against live Sonarr state.
+ *
+ * Sonarr episode IDs are database row IDs and are recreated when a series is
+ * removed and re-added, renumbered by TVDB, or restored from a backup. Cached
+ * IDs must therefore be treated as a hint, never as truth.
+ */
+export async function resolveSonarrEpisodes(
   sonarrClient: SonarrClient,
   sonarrSeriesId: number,
-  seasonNumber: number,
-  episodeNumber: number
-): Promise<SonarrEpisodeMatch> {
-  try {
-    const episode = await sonarrClient.findEpisode(sonarrSeriesId, seasonNumber, episodeNumber);
+  episodes: EpisodeToResolve[]
+): Promise<SonarrEpisodeResolution> {
+  if (!episodes.length) {
+    return { resolved: [], unresolved: [] };
+  }
 
-    if (episode) {
+  const liveEpisodes = await sonarrClient.getEpisodes(sonarrSeriesId);
+
+  const liveByNumber = new Map(
+    liveEpisodes.map((ep) => [episodeKey(ep.seasonNumber, ep.episodeNumber), ep])
+  );
+
+  const resolved: ResolvedSonarrEpisode[] = [];
+  const unresolved: number[] = [];
+
+  for (const episode of episodes) {
+    const live = liveByNumber.get(episodeKey(episode.seasonNumber, episode.episodeNumber));
+
+    if (!live) {
+      unresolved.push(episode.id);
+
+      continue;
+    }
+
+    const sonarrEpisodeFileId = live.episodeFileId ?? null;
+
+    resolved.push({
+      id: episode.id,
+      sonarrEpisodeId: live.id,
+      sonarrEpisodeFileId,
+      changed:
+        live.id !== episode.sonarrEpisodeId ||
+        sonarrEpisodeFileId !== episode.sonarrEpisodeFileId,
+    });
+  }
+
+  return { resolved, unresolved };
+}
+
+function episodeKey(seasonNumber: number | null, episodeNumber: number | null): string {
+  return `${seasonNumber}x${episodeNumber}`;
+}
+
+/**
+ * Fetches Sonarr's series list at most once, so verifying a whole library does
+ * not refetch it per series.
+ */
+export type SonarrSeriesIndex = () => Promise<SonarrSeries[]>;
+
+export function createSonarrSeriesIndex(sonarrClient: SonarrClient): SonarrSeriesIndex {
+  let pending: Promise<SonarrSeries[]> | null = null;
+
+  return () => (pending ??= sonarrClient.getSeries());
+}
+
+/**
+ * Resolve the Sonarr series ID to use right now, healing a stale cached one.
+ *
+ * A cached series ID survives in our database long after Sonarr has recreated
+ * the series under a new ID, so it is confirmed against live Sonarr state
+ * before use and re-matched from scratch when it no longer exists.
+ */
+export async function resolveSonarrSeriesId(
+  sonarrClient: SonarrClient,
+  tmdbClient: TmdbClient | null,
+  series: SeriesMatchInput & { sonarrSeriesId?: number | null },
+  seriesIndex: SonarrSeriesIndex = createSonarrSeriesIndex(sonarrClient)
+): Promise<SonarrSeriesMatch & { changed: boolean }> {
+  if (series.sonarrSeriesId) {
+    const allSeries = await seriesIndex();
+
+    const live = allSeries.find((s) => s.id === series.sonarrSeriesId);
+
+    if (live) {
       return {
-        sonarrEpisodeId: episode.id,
-        sonarrEpisodeFileId: episode.episodeFileId ?? null,
+        sonarrSeriesId: live.id,
+        sonarrTitleSlug: live.titleSlug,
+        matchMethod: 'cached',
+        changed: false,
       };
     }
-  } catch (error) {
+
     logger.warn(
-      `Failed to find episode S${seasonNumber}E${episodeNumber} in Sonarr: ${(error as Error).message}`,
+      `Cached Sonarr series ID ${series.sonarrSeriesId} for "${series.title}" no longer exists, re-matching`,
       { source: 'sonarr' }
     );
   }
 
-  return { sonarrEpisodeId: null, sonarrEpisodeFileId: null };
+  const match = await findSonarrSeries(series, sonarrClient, tmdbClient);
+
+  return { ...match, changed: match.sonarrSeriesId !== (series.sonarrSeriesId ?? null) };
 }

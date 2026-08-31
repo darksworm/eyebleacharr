@@ -46,5 +46,9 @@ export interface MediaServerProvider {
    * Delete items from the media server
    * @param itemIds Array of item IDs to delete
    */
-  deleteItems(itemIds: string[]): Promise<void>;
+  /**
+   * Delete items, skipping any the server no longer has.
+   * Returns which IDs were deleted and which were already gone.
+   */
+  deleteItems(itemIds: string[]): Promise<{ deleted: string[]; missing: string[] }>;
 }
