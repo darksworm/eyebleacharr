@@ -181,22 +181,62 @@ export class JellyfinClient implements MediaServerProvider {
     };
   }
 
-  async deleteItems(itemIds: string[]): Promise<void> {
+  /**
+   * Ask Jellyfin which of these item IDs it still knows about.
+   *
+   * Items disappear from Jellyfin when their files are removed and the library
+   * is rescanned, leaving IDs that point at nothing.
+   */
+  async getExistingItemIds(itemIds: string[]): Promise<Set<string>> {
     if (!itemIds.length) {
-      return;
+      return new Set();
     }
 
-    // Jellyfin supports batch delete via comma-separated IDs
-    const idsParam = itemIds.join(',');
+    const response = await this.request<JellyfinItemsResponse>(
+      `/Items?ids=${itemIds.join(',')}`
+    );
 
-    await this.request(`/Items?ids=${idsParam}`, {
-      method: 'DELETE',
-    });
+    return new Set((response.Items ?? []).map((item) => item.Id));
+  }
 
-    logger.info(`Deleted ${itemIds.length} items from Jellyfin`, {
-      source: 'jellyfin',
-      meta: { itemIds },
-    });
+  /**
+   * Delete items, skipping any Jellyfin no longer has.
+   *
+   * A single DELETE for the whole batch fails outright if even one ID is
+   * unknown, so the batch is checked first and the missing IDs are reported
+   * back rather than failing the deletion of everything alongside them.
+   */
+  async deleteItems(itemIds: string[]): Promise<{ deleted: string[]; missing: string[] }> {
+    if (!itemIds.length) {
+      return { deleted: [], missing: [] };
+    }
+
+    const existing = await this.getExistingItemIds(itemIds);
+
+    const deleted = itemIds.filter((id) => existing.has(id));
+
+    const missing = itemIds.filter((id) => !existing.has(id));
+
+    if (missing.length) {
+      logger.warn(`${missing.length} items no longer exist in Jellyfin`, {
+        source: 'jellyfin',
+        meta: { missing },
+      });
+    }
+
+    if (deleted.length) {
+      // Jellyfin supports batch delete via comma-separated IDs
+      await this.request(`/Items?ids=${deleted.join(',')}`, {
+        method: 'DELETE',
+      });
+
+      logger.info(`Deleted ${deleted.length} items from Jellyfin`, {
+        source: 'jellyfin',
+        meta: { itemIds: deleted },
+      });
+    }
+
+    return { deleted, missing };
   }
 
   /**

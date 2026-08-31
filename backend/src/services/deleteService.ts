@@ -145,7 +145,14 @@ export async function deleteSelectedItems(
       try {
         const jellyfinIds = jellyfinMovies.map((m) => m.jellyfinId);
 
-        await jellyfinClient.deleteItems(jellyfinIds);
+        const { missing } = await jellyfinClient.deleteItems(jellyfinIds);
+
+        if (missing.length) {
+          logger.info(
+            `${missing.length} movies were already gone from Jellyfin, clearing their entries`,
+            { source: 'delete' }
+          );
+        }
 
         for (const movie of jellyfinMovies) {
           db.update(watchedMovies)
@@ -288,7 +295,16 @@ export async function deleteSelectedItems(
       try {
         const jellyfinIds = jellyfinEpisodes.map((e) => e.jellyfinId);
 
-        await jellyfinClient.deleteItems(jellyfinIds);
+        const { missing } = await jellyfinClient.deleteItems(jellyfinIds);
+
+        if (missing.length) {
+          // Gone from Sonarr and from Jellyfin: the deletion the user asked for
+          // has already happened, so clear the rows instead of stranding them.
+          logger.info(
+            `${missing.length} episodes were already gone from Jellyfin, clearing their entries`,
+            { source: 'delete' }
+          );
+        }
 
         for (const episode of jellyfinEpisodes) {
           db.delete(watchedEpisodes).where(eq(watchedEpisodes.id, episode.id)).run();
