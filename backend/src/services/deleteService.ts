@@ -11,8 +11,15 @@ import { MediaStatus } from '@shared/types/enums';
 import { DeleteResult, DeletePreviewItem, DeleteMethod } from '@shared/types/media';
 import { JellyfinClient } from '@/integrations/jellyfin';
 import { RadarrClient } from '@/integrations/radarr';
-import { SonarrClient } from '@/integrations/sonarr';
-import { getActiveMediaServer, getActiveRadarr, getActiveSonarr } from '@/services/settingsService';
+import { SonarrClient, isStaleSonarrIdError } from '@/integrations/sonarr';
+import { TmdbClient } from '@/integrations/tmdb';
+import {
+  getActiveMediaServer,
+  getActiveRadarr,
+  getActiveSonarr,
+  getTmdbApiKey,
+} from '@/services/settingsService';
+import { resolveSonarrEpisodes, resolveSonarrSeriesId } from '@/services/sonarrService';
 import { logger } from '@/services/logger';
 
 export async function deleteSelectedItems(
@@ -177,34 +184,12 @@ export async function deleteSelectedItems(
       .where(inArray(watchedEpisodes.id, episodeIds))
       .all();
 
-    interface SonarrEpisodeMatch {
-      dbEpisode: WatchedEpisodeRecord;
-      sonarrEpisode: { id: number; episodeFileId?: number };
-    }
-
-    const sonarrEpisodes: SonarrEpisodeMatch[] = [];
-    const jellyfinEpisodes: WatchedEpisodeRecord[] = [];
-
-    // Categorize episodes using pre-resolved Sonarr IDs
-    for (const episode of episodes) {
-      if (sonarrClient && episode.sonarrEpisodeId) {
-        sonarrEpisodes.push({
-          dbEpisode: episode,
-          sonarrEpisode: {
-            id: episode.sonarrEpisodeId,
-            episodeFileId: episode.sonarrEpisodeFileId ?? undefined,
-          },
-        });
-      } else {
-        if (sonarrClient && !episode.sonarrEpisodeId) {
-          logger.debug(
-            `Episode "${episode.title}" has no Sonarr ID, falling back to Jellyfin deletion`,
-            { source: 'delete' }
-          );
-        }
-        jellyfinEpisodes.push(episode);
-      }
-    }
+    // Cached Sonarr IDs are only a hint - Sonarr recreates them whenever a
+    // series is re-added or renumbered, so confirm them against live Sonarr
+    // before using them to delete anything.
+    const { sonarrEpisodes, jellyfinEpisodes } = sonarrClient
+      ? await partitionEpisodesForDeletion(episodes, sonarrClient)
+      : { sonarrEpisodes: [], jellyfinEpisodes: episodes };
 
     // Delete via Sonarr
     if (sonarrEpisodes.length && sonarrClient) {
@@ -238,15 +223,29 @@ export async function deleteSelectedItems(
       } catch (error) {
         const message = (error as Error).message;
 
-        logger.error(`Sonarr episode deletion failed: ${message}`, { source: 'delete' });
+        if (isStaleSonarrIdError(error)) {
+          // Sonarr changed under us between verifying and deleting. The IDs are
+          // worthless now, so drop them and let Jellyfin handle these episodes
+          // rather than failing the delete outright.
+          logger.warn(
+            `Sonarr reported stale episode IDs during deletion, falling back to Jellyfin: ${message}`,
+            { source: 'delete' }
+          );
 
-        // Add all to failures
-        for (const { dbEpisode } of sonarrEpisodes) {
-          result.failures.push({
-            id: dbEpisode.id,
-            type: 'episode',
-            error: message,
-          });
+          clearCachedSonarrEpisodeIds(sonarrEpisodes.map((e) => e.dbEpisode.id));
+
+          jellyfinEpisodes.push(...sonarrEpisodes.map((e) => e.dbEpisode));
+        } else {
+          logger.error(`Sonarr episode deletion failed: ${message}`, { source: 'delete' });
+
+          // Add all to failures
+          for (const { dbEpisode } of sonarrEpisodes) {
+            result.failures.push({
+              id: dbEpisode.id,
+              type: 'episode',
+              error: message,
+            });
+          }
         }
       }
     }
@@ -292,6 +291,158 @@ export async function deleteSelectedItems(
   );
 
   return result;
+}
+
+interface SonarrEpisodeMatch {
+  dbEpisode: WatchedEpisodeRecord;
+  sonarrEpisode: { id: number; episodeFileId?: number };
+}
+
+interface EpisodeDeletionPartition {
+  sonarrEpisodes: SonarrEpisodeMatch[];
+  jellyfinEpisodes: WatchedEpisodeRecord[];
+}
+
+/**
+ * Forget cached Sonarr IDs that no longer point at anything, so the next sync
+ * resolves them again instead of retrying the same dead IDs forever.
+ */
+function clearCachedSonarrEpisodeIds(episodeIds: number[]): void {
+  if (!episodeIds.length) {
+    return;
+  }
+
+  db.update(watchedEpisodes)
+    .set({ sonarrEpisodeId: null, sonarrEpisodeFileId: null })
+    .where(inArray(watchedEpisodes.id, episodeIds))
+    .run();
+}
+
+/**
+ * Split episodes into those Sonarr can delete and those that must fall back to
+ * Jellyfin, verifying every cached Sonarr ID against live Sonarr on the way and
+ * writing back the corrected ones.
+ */
+async function partitionEpisodesForDeletion(
+  episodes: WatchedEpisodeRecord[],
+  sonarrClient: SonarrClient
+): Promise<EpisodeDeletionPartition> {
+  const sonarrEpisodes: SonarrEpisodeMatch[] = [];
+  const jellyfinEpisodes: WatchedEpisodeRecord[] = [];
+
+  const tmdbApiKey = await getTmdbApiKey();
+
+  const tmdbClient = tmdbApiKey ? new TmdbClient({ apiKey: tmdbApiKey }) : null;
+
+  // Episode IDs are only meaningful per series, so verify a series at a time
+  const bySeries = new Map<number, WatchedEpisodeRecord[]>();
+
+  for (const episode of episodes) {
+    if (episode.seriesId == null) {
+      jellyfinEpisodes.push(episode);
+
+      continue;
+    }
+
+    const group = bySeries.get(episode.seriesId) ?? [];
+
+    group.push(episode);
+
+    bySeries.set(episode.seriesId, group);
+  }
+
+  for (const [seriesId, group] of bySeries) {
+    const series = db.select().from(watchedSeries).where(eq(watchedSeries.id, seriesId)).get();
+
+    if (!series) {
+      jellyfinEpisodes.push(...group);
+
+      continue;
+    }
+
+    const seriesMatch = await resolveSonarrSeriesId(sonarrClient, tmdbClient, series);
+
+    if (seriesMatch.changed) {
+      db.update(watchedSeries)
+        .set({
+          sonarrSeriesId: seriesMatch.sonarrSeriesId,
+          sonarrTitleSlug: seriesMatch.sonarrTitleSlug,
+        })
+        .where(eq(watchedSeries.id, seriesId))
+        .run();
+    }
+
+    if (!seriesMatch.sonarrSeriesId) {
+      logger.warn(
+        `Series "${series.title}" is not in Sonarr, deleting its episodes via Jellyfin`,
+        { source: 'delete' }
+      );
+
+      clearCachedSonarrEpisodeIds(group.map((e) => e.id));
+
+      jellyfinEpisodes.push(...group);
+
+      continue;
+    }
+
+    const resolution = await resolveSonarrEpisodes(
+      sonarrClient,
+      seriesMatch.sonarrSeriesId,
+      group
+    );
+
+    const byId = new Map(group.map((e) => [e.id, e]));
+
+    for (const resolved of resolution.resolved) {
+      const dbEpisode = byId.get(resolved.id);
+
+      if (!dbEpisode) {
+        continue;
+      }
+
+      if (resolved.changed) {
+        logger.info(
+          `Healed stale Sonarr IDs for "${series.title}" S${dbEpisode.seasonNumber}E${dbEpisode.episodeNumber}: episode ${dbEpisode.sonarrEpisodeId} -> ${resolved.sonarrEpisodeId}`,
+          { source: 'delete' }
+        );
+
+        db.update(watchedEpisodes)
+          .set({
+            sonarrEpisodeId: resolved.sonarrEpisodeId,
+            sonarrEpisodeFileId: resolved.sonarrEpisodeFileId,
+          })
+          .where(eq(watchedEpisodes.id, resolved.id))
+          .run();
+      }
+
+      sonarrEpisodes.push({
+        dbEpisode,
+        sonarrEpisode: {
+          id: resolved.sonarrEpisodeId,
+          episodeFileId: resolved.sonarrEpisodeFileId ?? undefined,
+        },
+      });
+    }
+
+    if (resolution.unresolved.length) {
+      logger.warn(
+        `${resolution.unresolved.length} episodes of "${series.title}" no longer exist in Sonarr, falling back to Jellyfin`,
+        { source: 'delete' }
+      );
+
+      clearCachedSonarrEpisodeIds(resolution.unresolved);
+
+      for (const id of resolution.unresolved) {
+        const dbEpisode = byId.get(id);
+
+        if (dbEpisode) {
+          jellyfinEpisodes.push(dbEpisode);
+        }
+      }
+    }
+  }
+
+  return { sonarrEpisodes, jellyfinEpisodes };
 }
 
 /**
