@@ -191,9 +191,38 @@ export async function deleteSelectedItems(
     // Cached Sonarr IDs are only a hint - Sonarr recreates them whenever a
     // series is re-added or renumbered, so confirm them against live Sonarr
     // before using them to delete anything.
-    const { sonarrEpisodes, jellyfinEpisodes } = sonarrClient
-      ? await partitionEpisodesForDeletion(episodes, sonarrClient)
-      : { sonarrEpisodes: [], jellyfinEpisodes: episodes };
+    let sonarrEpisodes: SonarrEpisodeMatch[] = [];
+    let jellyfinEpisodes: WatchedEpisodeRecord[] = episodes;
+
+    if (sonarrClient) {
+      try {
+        ({ sonarrEpisodes, jellyfinEpisodes } = await partitionEpisodesForDeletion(
+          episodes,
+          sonarrClient
+        ));
+      } catch (error) {
+        const message = (error as Error).message;
+
+        // Sonarr is reachable-but-broken or down. Deleting files it still
+        // monitors would just trigger a re-download, so report the episodes as
+        // failures rather than falling back to Jellyfin.
+        logger.error(`Sonarr verification failed, skipping episode deletion: ${message}`, {
+          source: 'delete',
+        });
+
+        sonarrEpisodes = [];
+
+        jellyfinEpisodes = [];
+
+        for (const episode of episodes) {
+          result.failures.push({
+            id: episode.id,
+            type: 'episode',
+            error: message,
+          });
+        }
+      }
+    }
 
     // Delete via Sonarr
     if (sonarrEpisodes.length && sonarrClient) {
