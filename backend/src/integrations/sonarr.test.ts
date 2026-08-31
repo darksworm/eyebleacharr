@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { SonarrClient } from './sonarr';
+import { SonarrClient, isStaleSonarrIdError } from './sonarr';
 
 // Mock the logger to suppress output during tests
 vi.mock('@/services/logger', () => ({
@@ -194,5 +194,89 @@ describe('SonarrClient', () => {
 
       expect(result).toBeNull();
     });
+  });
+
+  describe('unmonitorEpisodes', () => {
+    const okResponse = () => ({ ok: true, text: async () => '' });
+
+    const bodiesOf = (calls: unknown[][]) =>
+      calls.map((call) => JSON.parse((call[1] as RequestInit).body as string));
+
+    it('should not call Sonarr when given no episode IDs', async () => {
+      await client.unmonitorEpisodes([]);
+
+      expect(mockFetch).not.toHaveBeenCalled();
+    });
+
+    it('should send a single request when the IDs fit in one batch', async () => {
+      mockFetch.mockResolvedValue(okResponse());
+
+      await client.unmonitorEpisodes([1, 2, 3]);
+
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+
+      expect(bodiesOf(mockFetch.mock.calls)).toEqual([{ episodeIds: [1, 2, 3], monitored: false }]);
+    });
+
+    it('should split large ID lists into batches so one bad ID cannot fail them all', async () => {
+      mockFetch.mockResolvedValue(okResponse());
+
+      const ids = Array.from({ length: 250 }, (_, i) => i + 1);
+
+      await client.unmonitorEpisodes(ids);
+
+      const bodies = bodiesOf(mockFetch.mock.calls);
+
+      expect(bodies.map((b) => b.episodeIds.length)).toEqual([100, 100, 50]);
+
+      // Every ID is sent exactly once, in order
+      expect(bodies.flatMap((b) => b.episodeIds)).toEqual(ids);
+    });
+  });
+
+  describe('deleteEpisodeFiles', () => {
+    it('should split large ID lists into batches', async () => {
+      mockFetch.mockResolvedValue({ ok: true, text: async () => '' });
+
+      const ids = Array.from({ length: 250 }, (_, i) => i + 1);
+
+      await client.deleteEpisodeFiles(ids);
+
+      const bodies = mockFetch.mock.calls.map((call) =>
+        JSON.parse((call[1] as RequestInit).body as string)
+      );
+
+      expect(bodies.map((b) => b.episodeFileIds.length)).toEqual([100, 100, 50]);
+
+      expect(bodies.flatMap((b) => b.episodeFileIds)).toEqual(ids);
+    });
+  });
+});
+
+describe('isStaleSonarrIdError', () => {
+  it('should recognise the row-count mismatch Sonarr raises for unknown IDs', () => {
+    const error = new Error(
+      'Sonarr API error: 500 Internal Server Error - System.ApplicationException: ' +
+        'Expected query to return 7 rows but returned 0'
+    );
+
+    expect(isStaleSonarrIdError(error)).toBe(true);
+  });
+
+  it('should not treat an unreachable Sonarr as stale IDs', () => {
+    // Falling back to Jellyfin on an outage would delete still-monitored files
+    expect(isStaleSonarrIdError(new Error('fetch failed: connect ECONNREFUSED'))).toBe(false);
+  });
+
+  it('should not treat an unrelated server error as stale IDs', () => {
+    expect(
+      isStaleSonarrIdError(new Error('Sonarr API error: 500 Internal Server Error - boom'))
+    ).toBe(false);
+  });
+
+  it('should handle values that are not Errors', () => {
+    expect(isStaleSonarrIdError('Expected query to return 7 rows but returned 0')).toBe(true);
+
+    expect(isStaleSonarrIdError(null)).toBe(false);
   });
 });

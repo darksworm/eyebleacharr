@@ -37,6 +37,35 @@ interface SonarrSystemStatus {
   appName: string;
 }
 
+/**
+ * Sonarr resolves every ID in a bulk request up front and fails the whole
+ * request if any one of them is missing, so keep batches small to limit the
+ * blast radius of an ID that has gone stale.
+ */
+const EPISODE_BATCH_SIZE = 100;
+
+/**
+ * Sonarr raises this when a bulk request references IDs that no longer exist,
+ * which means our cached IDs are stale rather than that Sonarr is unhealthy.
+ */
+const STALE_ID_ERROR = /Expected query to return \d+ rows but returned \d+/;
+
+export function isStaleSonarrIdError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+
+  return STALE_ID_ERROR.test(message);
+}
+
+function chunk<T>(items: T[], size: number): T[][] {
+  const batches: T[][] = [];
+
+  for (let i = 0; i < items.length; i += size) {
+    batches.push(items.slice(i, i + size));
+  }
+
+  return batches;
+}
+
 export class SonarrClient {
   private baseUrl: string;
   private apiKey: string;
@@ -209,13 +238,15 @@ export class SonarrClient {
       return;
     }
 
-    await this.request('/episode/monitor', {
-      method: 'PUT',
-      body: JSON.stringify({
-        episodeIds,
-        monitored: false,
-      }),
-    });
+    for (const batch of chunk(episodeIds, EPISODE_BATCH_SIZE)) {
+      await this.request('/episode/monitor', {
+        method: 'PUT',
+        body: JSON.stringify({
+          episodeIds: batch,
+          monitored: false,
+        }),
+      });
+    }
 
     logger.info(`Unmonitored ${episodeIds.length} episodes in Sonarr`, {
       source: 'sonarr',
@@ -232,12 +263,14 @@ export class SonarrClient {
       return;
     }
 
-    await this.request('/episodefile/bulk', {
-      method: 'DELETE',
-      body: JSON.stringify({
-        episodeFileIds,
-      }),
-    });
+    for (const batch of chunk(episodeFileIds, EPISODE_BATCH_SIZE)) {
+      await this.request('/episodefile/bulk', {
+        method: 'DELETE',
+        body: JSON.stringify({
+          episodeFileIds: batch,
+        }),
+      });
+    }
 
     logger.info(`Deleted ${episodeFileIds.length} episode files from Sonarr`, {
       source: 'sonarr',
