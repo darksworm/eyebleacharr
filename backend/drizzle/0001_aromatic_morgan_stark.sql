@@ -1,0 +1,2 @@
+ALTER TABLE `watched_movies` ADD `auto_delete_protected` integer DEFAULT false NOT NULL;--> statement-breakpoint
+ALTER TABLE `watched_series` ADD `auto_delete_protected` integer DEFAULT false NOT NULL;

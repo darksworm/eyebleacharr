@@ -5,12 +5,16 @@ import { useSelection } from '@/composables/selection'
 import { useUsersNames } from '@/composables/usersNames'
 import UiCheckbox from '@/components/ui/UiCheckbox.vue'
 import EpisodeItem from '@/components/dashboard/EpisodeItem.vue'
-import { Tv } from 'lucide-vue-next'
+import { Tv, Shield, ShieldOff } from 'lucide-vue-next'
 
 const selectedEpisodeIds = defineModel<number[]>({ required: true })
 
 const { series } = defineProps<{
   series: WatchedSeries
+}>()
+
+const emit = defineEmits<{
+  'toggle-protected': [value: boolean]
 }>()
 
 const { allSelected, isSelected, select } = useSelection(
@@ -51,6 +55,28 @@ const { formattedUsersNames: watchedByNames } = useUsersNames(
           Watched by {{ watchedByNames }}
         </p>
       </div>
+
+      <button
+        type="button"
+        :title="
+          series.autoDeleteProtected
+            ? 'Protected from auto-delete - click to unprotect'
+            : 'Protect from auto-delete'
+        "
+        :class="[
+          'px-3 py-2 rounded flex items-center gap-2 text-sm transition-colors',
+          series.autoDeleteProtected
+            ? 'bg-amber-500/90 text-gray-900'
+            : 'bg-gray-700/50 text-gray-300 hover:text-white',
+        ]"
+        @click.stop="emit('toggle-protected', !series.autoDeleteProtected)"
+      >
+        <Shield v-if="series.autoDeleteProtected" class="w-4 h-4" />
+
+        <ShieldOff v-else class="w-4 h-4" />
+
+        {{ series.autoDeleteProtected ? 'Protected' : 'Protect' }}
+      </button>
 
       <div class="px-3 py-2 rounded bg-gray-700/50 flex items-center" @click.stop>
         <UiCheckbox v-model="allSelected" label="Select all" />

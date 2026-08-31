@@ -116,6 +116,9 @@ export const watchedMovies = sqliteTable(
     }),
     deletedAt: text('deleted_at'),
     radarrId: integer('radarr_id'), // Radarr movie ID for deletion (null if not found in Radarr)
+    autoDeleteProtected: integer('auto_delete_protected', { mode: 'boolean' })
+      .notNull()
+      .default(false), // Excluded from automatic deletion
     createdAt: text('created_at').default(sql`(datetime('now'))`),
   },
   (table) => [
@@ -179,6 +182,9 @@ export const watchedSeries = sqliteTable(
     deletedAt: text('deleted_at'),
     sonarrSeriesId: integer('sonarr_series_id'), // Sonarr series ID for deletion (null if not found in Sonarr)
     sonarrTitleSlug: text('sonarr_title_slug'), // Sonarr URL slug (e.g., "stranger-things")
+    autoDeleteProtected: integer('auto_delete_protected', { mode: 'boolean' })
+      .notNull()
+      .default(false), // Excluded from automatic deletion, including all its episodes
     createdAt: text('created_at').default(sql`(datetime('now'))`),
   },
   (table) => [

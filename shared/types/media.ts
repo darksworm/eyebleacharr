@@ -10,6 +10,7 @@ export interface WatchedMovie {
   lastWatchedAt?: string;
   watchedByUserIds: string[];
   status: MediaStatus;
+  autoDeleteProtected: boolean;
 }
 
 export interface WatchedEpisode {
@@ -32,6 +33,7 @@ export interface WatchedSeries {
   totalEpisodes: number;
   watchedEpisodes: number;
   status: MediaStatus;
+  autoDeleteProtected: boolean;
   episodes: WatchedEpisode[];
 }
 
@@ -71,4 +73,9 @@ export interface DeletePreviewItem {
   // For episodes
   seriesTitle?: string;
   seasonEpisode?: string; // "S01E05" format
+}
+
+export interface AutoDeleteConfig {
+  enabled: boolean;
+  afterDays: number;
 }

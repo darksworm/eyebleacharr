@@ -202,6 +202,7 @@ onMounted(async () => {
         :model-value="store.isMovieSelected(movie.id)"
         :movie="movie"
         @update:model-value="store.selectMovie(movie.id, $event)"
+        @toggle-protected="store.setMovieProtected(movie.id, $event)"
       />
 
       <div v-if="!store.movies.length" class="col-span-full text-center py-20 text-gray-500">
@@ -217,6 +218,7 @@ onMounted(async () => {
         v-model="store.selectedEpisodesIds"
         :series
         :users="userStore.users"
+        @toggle-protected="store.setSeriesProtected(series.id, $event)"
       />
 
       <div v-if="!store.series.length" class="text-center py-20 text-gray-500">
